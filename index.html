@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ratio Spread Stress P&L Calculator</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{--a:#D97706;--l:#e5e7eb;--m:#6b7280}
+*{box-sizing:border-box}body{margin:0;background:#fff;color:#1f2937;font:14px Inter,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1100px;margin:auto;padding:16px}h1{margin:8px 0 2px;font-size:24px}h2{font-size:16px;margin:0 0 10px}
+.c{border:1px solid var(--l);border-top:3px solid var(--a);border-radius:10px;padding:14px;margin:14px 0}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}
+label{display:block;font-size:12px;color:var(--m)}input,select{width:100%;padding:7px;border:1px solid #d1d5db;border-radius:6px;font:inherit;color:#1f2937;background:#fff}
+button{background:var(--a);color:#fff;border:0;border-radius:6px;padding:8px 14px;font:600 13px Inter,sans-serif;cursor:pointer;margin:8px 6px 0 0}
+.x{overflow-x:auto}table{border-collapse:collapse;width:100%;white-space:nowrap}th,td{padding:6px;border-bottom:1px solid var(--l);text-align:right}
+#legs input,#legs select{min-width:78px}#heat td{cursor:pointer}#heat td.sel{outline:2px solid #111;outline-offset:-2px}
+.s b{display:block;font-size:18px}.neg{color:#b91c1c}.pos{color:#15803d}.n{color:var(--m);font-size:12px}#warn{color:#b45309;font-weight:600}
+svg{width:100%;height:auto}
+</style></head><body><main>
+<h1>Ratio Spread Stress P&L</h1>
+<div class="n">Intraday MTM (Black-Scholes repricing, exit at bid/ask, after charges) is kept separate from the expiry payoff.</div>
+
+<section class="c"><h2>Market</h2><div class="g">
+<label>Index<select id="idx"><option>Sensex</option><option>Nifty</option><option>Custom</option></select></label>
+<label>Spot<input id="spot" type="number" value="82300"></label>
+<label>Lot size<input id="lot" type="number" value="20"></label>
+<label>Valuation time<input id="now" type="datetime-local"></label>
+<label>Expiry time<input id="exp" type="datetime-local"></label>
+<label>Risk-free %<input id="rf" type="number" value="6.5" step="0.1"></label>
+<label>Brokerage ₹/order<input id="brk" type="number" value="20"></label>
+<label>Exchange charge %<input id="exch" type="number" step="0.0001"></label>
+<label>Extra slippage (pts)<input id="slip" type="number" value="0" step="0.05"></label>
+<label>Spread widening (×)<input id="wide" type="number" value="1" step="0.5"></label>
+</div></section>
+
+<section class="c"><h2>Ratio builder</h2><div class="g">
+<label>Type<select id="bt"><option>CE</option><option>PE</option></select></label>
+<label>Buy strike<input id="bl" type="number" value="83000"></label>
+<label>Sell strike<input id="bs" type="number" value="83100"></label>
+<label>Ratio<select id="br"></select></label>
+<label>Buy lots<input id="bn" type="number" value="1" min="1"></label>
+</div><button id="build">Build spread</button></section>
+
+<section class="c"><h2>Legs</h2><div class="x"><table id="legs"></table></div>
+<div class="n">Leave IV blank to solve it from the bid/ask mid, so zero shock matches your live MTM.</div>
+<button id="add">Add leg</button><div id="warn"></div></section>
+
+<section class="c"><h2>Position now</h2><div class="g s" id="sum"></div></section>
+
+<section class="c"><h2>Intraday MTM stress heatmap</h2>
+<label>Minutes elapsed (time decay): <output id="mo">0</output><input id="mins" type="range" min="0" value="0" step="5"></label>
+<div class="x"><table id="heat"></table></div><div class="n" id="detail">Tap a cell for exit prices. Rows are spot moves, columns are absolute IV-point changes on every leg.</div></section>
+
+<section class="c"><h2>Expiry payoff vs intraday</h2><div id="chart"></div>
+<div class="n">Solid amber: held to expiry settlement. Dashed grey: repriced at the elapsed time above, unchanged IV. Both after charges.</div>
+<div class="x"><table id="pay"></table></div></section>
+
+<section class="c"><h2>Position size from maximum stress loss</h2><div class="g">
+<label>Max acceptable loss ₹<input id="ml" type="number" value="25000"></label>
+<label>Stress spot ±%<input id="ms" type="number" value="2" step="0.25"></label>
+<label>Stress IV up (points)<input id="mv" type="number" value="10"></label></div><p id="size"></p></section>
+
+<section class="c"><h2>Save and export</h2><div class="g">
+<label>Position name<input id="nm" placeholder="Thursday 83000 CE ratio"></label><label>Saved in this browser<select id="list"></select></label></div>
+<button id="save">Save position</button><button id="load">Load</button><button id="del">Delete</button><button id="csv">Export CSV</button><button id="json">Export JSON</button>
+<label>Import JSON<input type="file" id="imp" accept=".json"></label></section>
+<p class="n">Model assumptions: European Black-Scholes, calendar time (ACT/365), sticky-strike parallel IV shock, instant spot move. No skew change, gaps, liquidity collapse, margin or freeze-quantity order splitting. Verify charges and lot size with your broker.</p>
+</main>
+<script>
+const $=id=>document.getElementById(id),V=id=>+$(id).value||0,KEY='ratioStressV2';
+const F=['idx','spot','lot','now','exp','rf','brk','exch','slip','wide','bt','bl','bs','br','bn','mins','ml','ms','mv','nm'];
+let legs=[{side:'B',type:'CE',k:83000,lots:1,entry:20,bid:19.8,ask:20.2,iv:''},{side:'S',type:'CE',k:83100,lots:2,entry:16,bid:15.8,ask:16.2,iv:''}];
+const N=x=>{const t=1/(1+.2316419*Math.abs(x)),p=Math.exp(-x*x/2)/2.5066282746*t*(.31938153+t*(-.356563782+t*(1.781477937+t*(-1.821255978+t*1.330274429))));return x>0?1-p:p};
+const intr=(S,K,c)=>Math.max(c?S-K:K-S,0);
+function bs(S,K,T,r,v,c){if(T<=0||S<=0)return{p:intr(S,K,c),d:0,g:0,v:0,t:0};
+const q=v*Math.sqrt(T),a=(Math.log(S/K)+(r+v*v/2)*T)/q,b=a-q,D=K*Math.exp(-r*T),f=Math.exp(-a*a/2)/2.5066282746;
+return{p:c?S*N(a)-D*N(b):D*N(-b)-S*N(-a),d:c?N(a):N(a)-1,g:f/(S*q),v:S*f*Math.sqrt(T)/100,t:(-S*f*v/(2*Math.sqrt(T))+(c?-r*D*N(b):r*D*N(-b)))/8760}}
+function solve(P,S,K,T,r,c){let lo=.01,hi=5;if(P<=bs(S,K,T,r,lo,c).p||P>=bs(S,K,T,r,hi,c).p)return null;for(let i=0;i<60;i++){const m=(lo+hi)/2;bs(S,K,T,r,m,c).p>P?hi=m:lo=m}return(lo+hi)/2}
+const T0=()=>Math.max((new Date($('exp').value)-new Date($('now').value))/31536e6,0);
+const Tm=()=>Math.max(T0()-V('mins')/525600,0);
+const vol=l=>l.iv!==''?l.iv/100:(solve((+l.bid+ +l.ask)/2,V('spot'),+l.k,T0(),V('rf')/100,l.type=='CE')??.15);
+const units=(l,n=1)=>l.lots*n*V('lot');
+function charges(price,qty,sell){const t=price*qty,b=V('brk'),e=t*V('exch')/100,s=t*1e-6;return b+e+s+.18*(b+e+s)+t*(sell?.0015:.00003)}
+/* intraday: reprice each leg, then close at the adverse side of the spread */
+function mtm(ds,dv,T,n=1,L=legs){let pnl=0,fee=0,px=[];for(const l of L){const long=l.side=='B',q=units(l,n),
+m=bs(V('spot')*(1+ds/100),+l.k,T,V('rf')/100,Math.max(l.v+dv/100,.01),l.type=='CE').p,
+h=Math.max(l.ask-l.bid,0)/2*V('wide')+V('slip'),x=Math.max(m+(long?-h:h),0);
+pnl+=(long?1:-1)*q*(x-l.entry);fee+=charges(+l.entry,q,!long)+charges(x,q,long);px.push(x)}return{net:pnl-fee,fee,px}}
+/* expiry: intrinsic only; long ITM options pay exercise STT, no exit order */
+function expiry(S){let p=0;for(const l of legs){const long=l.side=='B',q=units(l),x=intr(S,+l.k,l.type=='CE');p+=(long?1:-1)*q*(x-l.entry)-charges(+l.entry,q,!long)-(long?x*q*.0015:0)}return p}
+const R=x=>(x<0?'−₹':'₹')+Math.abs(x).toLocaleString('en-IN',{maximumFractionDigits:0});
+const cls=x=>x<0?'neg':'pos';
+
+function drawLegs(){$('legs').innerHTML='<tr><th>Side<th>Type<th>Strike<th>Lots<th>Entry<th>Bid<th>Ask<th>IV %<th></tr>'+legs.map((l,i)=>'<tr>'+
+[['side',['B','S']],['type',['CE','PE']]].map(([f,o])=>`<td><select aria-label="${f}" data-i="${i}" data-f="${f}">${o.map(v=>`<option value="${v}" ${l[f]==v?'selected':''}>${f=='side'?(v=='B'?'Buy':'Sell'):v}</option>`).join('')}</select>`).join('')+
+['k','lots','entry','bid','ask','iv'].map(f=>`<td><input aria-label="${f}" type="number" step="0.05" data-i="${i}" data-f="${f}" value="${+l[f]||l[f]===0?+l[f]:''}" ${f=='iv'?'placeholder="auto"':''}>`).join('')+`<td><button data-del="${i}" style="margin:0">✕</button>`).join('')}
+
+function render(){if(!legs.length){['sum','heat','chart','pay','size'].forEach(i=>$(i).innerHTML='');$('warn').textContent='Add a leg or build a spread.';return}
+const S=V('spot'),r=V('rf')/100,warn=[];$('mins').max=Math.floor(T0()*525600);$('mo').value=V('mins');
+if(!(S>0&&V('lot')>0)){$('warn').textContent='Enter a spot and lot size above zero.';return}
+if(T0()<=0)warn.push('Expiry must be after valuation time.');
+legs.forEach((l,i)=>{l.v=vol(l);if(l.ask<l.bid)warn.push(`Leg ${i+1}: ask is below bid.`);
+if(l.iv===''&&solve((+l.bid+ +l.ask)/2,S,+l.k,T0(),r,l.type=='CE')===null)warn.push(`Leg ${i+1}: IV cannot be solved from this premium; 15% assumed.`);
+if(l.iv!==''&&Math.abs(bs(S,+l.k,T0(),r,l.v,l.type=='CE').p-(+l.bid+ +l.ask)/2)>Math.max(1,.1*l.bid))warn.push(`Leg ${i+1}: your IV does not match the market premium, so zero-shock P&L will differ from live MTM.`)});
+const T=Tm(),G={d:0,g:0,t:0,v:0};let credit=0,liq=0;
+legs.forEach(l=>{const s=l.side=='B'?1:-1,q=units(l),x=bs(S,+l.k,T,r,l.v,l.type=='CE');for(const k in G)G[k]+=s*q*x[k];credit-=s*q*l.entry;liq+=s*q*(s>0?l.bid:l.ask)});
+/* breakevens and extremes */
+const be=[];let a=S*.7,pa=expiry(a);for(let x=a+S*.0001;x<=S*1.3;x+=S*.0001){const y=expiry(x);if((y<0)!=(pa<0))be.push(x-S*.0001*y/(y-pa));a=x;pa=y}
+const net=t=>legs.reduce((s,l)=>s+(l.type==t?(l.side=='B'?1:-1)*units(l):0),0),pts=[.01,...legs.map(l=>+l.k),S*3].map(expiry),nc=net('CE'),np=net('PE');
+const item=(k,v,c='')=>`<div><span class="n">${k}</span><b class="${c}">${v}</b></div>`,now=mtm(0,0,T0());
+$('sum').innerHTML=item(credit<0?'Net debit':'Net credit',R(Math.abs(credit)))+item('MTM now, before charges',R(credit+liq),cls(credit+liq))+item('If closed now, net',R(now.net),cls(now.net))+item('Round-trip charges',R(now.fee))+
+item('Breakevens at expiry',be.map(x=>x.toFixed(0)).join(' / ')||'None within ±30%')+item('Max expiry profit',nc>0?'Unlimited':R(Math.max(...pts)),'pos')+item('Max expiry loss',nc<0?'Unlimited upside':R(Math.min(...pts,0)),'neg')+
+item('Delta (₹ per point)',G.d.toFixed(2))+item('Gamma (delta per point)',G.g.toFixed(4))+item('Theta (₹ per hour)',R(G.t))+item('Vega (₹ per IV point)',R(G.v))+
+item('Implied vols',legs.map(l=>(l.v*100).toFixed(1)+'%').join(' / '))+(np<0?item('Downside tail','Uncovered puts','neg'):'');
+$('warn').textContent=warn.join(' ');
+const sp=[3,2.5,2,1.5,1,.5,0,-.5,-1,-1.5,-2,-2.5,-3],iv=[-5,-2,0,2,5,10,15],grid=sp.map(s=>iv.map(v=>mtm(s,v,T).net)),mx=Math.max(...grid.flat().map(Math.abs),1);
+$('heat').innerHTML='<tr><th>Spot \\ IV'+iv.map(v=>`<th>${v>0?'+':''}${v}`).join('')+grid.map((row,i)=>`<tr><th>${sp[i]>0?'+':''}${sp[i]}% <span class="n">${(S*(1+sp[i]/100)).toFixed(0)}</span>`+row.map((p,j)=>`<td tabindex="0" data-s="${sp[i]}" data-v="${iv[j]}" style="background:rgba(${p<0?'220,38,38':'22,163,74'},${(.07+.45*Math.sqrt(Math.abs(p)/mx)).toFixed(2)})">${R(p)}`).join('')).join('');
+chart(S,T);
+$('pay').innerHTML='<tr><th>Spot at expiry<th>Expiry P&L</tr>'+[...new Set([-2,-1.5,-1,-.5,0,.5,1,1.5,2].map(m=>S*(1+m/100)).concat(legs.map(l=>+l.k),be))].sort((a,b)=>a-b).map(x=>`<tr><td>${x.toFixed(0)}<td class="${cls(expiry(x))}">${R(expiry(x))}`).join('');
+size(T)}
+
+function chart(S,T){const X=[],lo=S*.97,hi=S*1.03;for(let i=0;i<=160;i++)X.push(lo+(hi-lo)*i/160);
+const e=X.map(expiry),m=X.map(x=>mtm((x/S-1)*100,0,T).net),mn=Math.min(...e,...m,0),mx=Math.max(...e,...m,0),
+px=x=>60+(x-lo)/(hi-lo)*930,py=y=>10+(mx-y)/(mx-mn||1)*270,path=a=>a.map((y,i)=>(i?'L':'M')+px(X[i])+' '+py(y)).join('');
+$('chart').innerHTML=`<svg viewBox="0 0 1000 310" role="img" aria-label="Payoff chart"><path d="M60 ${py(0)}H990" stroke="#9ca3af"/><path d="M${px(S)} 10V280" stroke="#d1d5db"/><path d="${path(e)}" fill="none" stroke="#D97706" stroke-width="3"/><path d="${path(m)}" fill="none" stroke="#4b5563" stroke-width="2" stroke-dasharray="7 5"/><g font-size="13" fill="#6b7280"><text x="0" y="18">${R(mx)}</text><text x="0" y="280">${R(mn)}</text><text x="60" y="302">${lo.toFixed(0)}</text><text x="${px(S)-25}" y="302">Spot ${S}</text><text x="945" y="302">${hi.toFixed(0)}</text></g></svg>`}
+
+function size(T){const g=(a,b)=>b?g(b,a%b):a,d=legs.map(l=>Math.round(l.lots)).reduce(g)||1,U=legs.map(l=>({...l,lots:l.lots/d})),M=Math.abs(V('ms')),I=Math.abs(V('mv'));
+const worst=n=>{let w={net:1e18};for(let i=-8;i<=8;i++)for(const v of[-5,0,I/2,I]){const s=M*i/8,x=mtm(s,v,T,n,U);if(x.net<w.net)w={net:x.net,s,v}}return w};
+let n=0;while(n<500&&-worst(n+1).net<=V('ml'))n++;const w=worst(n||1);
+$('size').innerHTML=(n?`<b>${n}× the base ratio</b>: ${U.map(l=>`${l.side=='B'?'buy':'sell'} ${l.lots*n} lot(s) ${+l.k} ${l.type}`).join(', ')}.${n==500?' Capped at 500×.':''}`:'<b class="neg">Even 1× the base ratio exceeds your limit.</b>')+` Worst tested: <span class="${cls(w.net)}">${R(w.net)}</span> at spot ${w.s>0?'+':''}${w.s}%, IV ${w.v>0?'+':''}${w.v}.<br><span class="n">A gap beyond the tested range can lose more. Check margin separately.</span>`}
+
+function nextExpiry(){const day=$('idx').value=='Nifty'?2:4,d=new Date();d.setDate(d.getDate()+(day-d.getDay()+7)%7);if(d.getDay()==new Date().getDay()&&d.getHours()>=15)d.setDate(d.getDate()+7);
+const s=d.toLocaleDateString('en-CA');$('now').value=s+'T10:00';$('exp').value=s+'T15:30';setExch()}
+/* BSE Sensex rate rises on 1 Jan 2027 */
+function setExch(){$('exch').value=$('idx').value=='Sensex'&&$('now').value<'2027-01-01'?.0325:$('idx').value=='Sensex'?.0355:.03553}
+
+const state=()=>({f:Object.fromEntries(F.map(i=>[i,$(i).value])),legs:legs.map(({v,...l})=>l)});
+function apply(o){if(!o||!Array.isArray(o.legs))throw 0;legs=o.legs.map(l=>({side:l.side=='S'?'S':'B',type:l.type=='PE'?'PE':'CE',k:+l.k,lots:+l.lots,entry:+l.entry,bid:+l.bid,ask:+l.ask,iv:l.iv===''?'':+l.iv}));F.forEach(i=>{if(o.f?.[i]!=null)$(i).value=o.f[i]});drawLegs();render()}
+const store=()=>{try{return JSON.parse(localStorage.getItem(KEY))||{}}catch{return{}}};
+const put=o=>{try{localStorage.setItem(KEY,JSON.stringify(o))}catch{alert('Browser storage is unavailable. Use Export JSON.')}list()};
+function list(){$('list').replaceChildren(...Object.keys(store()).map(k=>new Option(k,k)))}
+function dl(name,text){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text]));a.download=name;a.click()}
+
+for(let i=2;i<=10;i++)$('br').add(new Option('1:'+i,i));
+$('build').onclick=()=>{const t=$('bt').value,n=Math.max(1,Math.round(V('bn'))),T=T0();let est=false;
+legs=[['B',V('bl'),n],['S',V('bs'),n*V('br')]].map(([side,k,lots])=>{const old=legs.find(l=>l.k==k&&l.type==t);if(old)return{...old,side,lots};est=true;const p=+Math.max(bs(V('spot'),k,T,V('rf')/100,.16,t=='CE').p,.05).toFixed(2);return{side,type:t,k,lots,entry:p,bid:p,ask:p,iv:''}});
+drawLegs();render();if(est)$('warn').textContent='New strikes use placeholder premiums at 16% IV. Enter your real entry, bid and ask. '+$('warn').textContent};
+$('bt').onchange=()=>{const up=$('bt').value=='CE'?1:-1,S=Math.round(V('spot')/100)*100;$('bl').value=S+up*700;$('bs').value=S+up*800};
+$('add').onclick=()=>{const k=Math.round(V('spot')/100)*100;legs.push({side:'B',type:'CE',k,lots:1,entry:10,bid:10,ask:10,iv:''});drawLegs();render()};
+document.addEventListener('input',e=>{const t=e.target;if(t.dataset.f){legs[t.dataset.i][t.dataset.f]=t.value;render()}else if(F.includes(t.id)&&!['nm','bt','bl','bs','br','bn'].includes(t.id))render()});
+$('idx').onchange=()=>{const x=$('idx').value;if(x!='Custom'){$('lot').value=x=='Nifty'?65:20;nextExpiry()}else setExch();render()};
+$('now').onchange=()=>{setExch();render()};
+document.addEventListener('click',e=>{const t=e.target;if(t.dataset.del!=null){legs.splice(t.dataset.del,1);drawLegs();render()}
+if(t.dataset.s!=null){document.querySelector('.sel')?.classList.remove('sel');t.classList.add('sel');const x=mtm(+t.dataset.s,+t.dataset.v,Tm());$('detail').textContent=`Spot ${t.dataset.s}%, IV ${t.dataset.v}: net ${R(x.net)} after ${R(x.fee)} charges. Exit prices: ${legs.map((l,i)=>`${+l.k} ${l.type} ${x.px[i].toFixed(2)}`).join(', ')}.`}});
+$('heat').onkeydown=e=>{if(e.key=='Enter')e.target.click()};
+$('save').onclick=()=>{const o=store();o[$('nm').value.trim()||new Date().toLocaleString('en-IN')]=state();put(o)};
+$('load').onclick=()=>{const o=store()[$('list').value];if(o)apply(o)};
+$('del').onclick=()=>{const o=store();delete o[$('list').value];put(o)};
+$('json').onclick=()=>dl('ratio-position.json',JSON.stringify(state(),null,1));
+$('csv').onclick=()=>{const tb=id=>[...$(id).rows].map(r=>[...r.cells].map(c=>'"'+c.textContent+'"').join(',')).join('\n');
+dl('ratio-stress.csv','\ufeffside,type,strike,lots,entry,bid,ask,iv\n'+legs.map(l=>[l.side,l.type,l.k,l.lots,l.entry,l.bid,l.ask,(l.v*100).toFixed(2)].join(',')).join('\n')+`\nspot,${V('spot')},lot,${V('lot')},minutes,${V('mins')}\n\nIntraday MTM stress\n${tb('heat')}\n\nExpiry payoff\n${tb('pay')}`)};
+$('imp').onchange=async e=>{try{apply(JSON.parse(await e.target.files[0].text()))}catch{alert('That file is not a saved position from this calculator.')}e.target.value=''};
+nextExpiry();drawLegs();list();render();
+</script></body></html>
